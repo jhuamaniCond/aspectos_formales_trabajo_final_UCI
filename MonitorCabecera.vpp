@@ -1,0 +1,205 @@
+-- ============================================================
+-- Monitor de cabecera: vigila los signos vitales del paciente de
+-- una cama y gestiona sus alarmas
+-- ============================================================
+class MonitorCabecera
+
+instance variables
+  private paciente  : [Paciente] := nil;
+  private umbrales  : map Tipos`Signo to Tipos`Rango := Tipos`UMBRALES_DEFECTO;
+  private sensores  : set of Tipos`Signo := {};
+  private lecturas  : seq of Tipos`Lectura := [];
+  private activas   : set of Tipos`Alarma := {};
+  private historial : seq of Tipos`Alarma := [];
+  private reloj     : nat := 0;
+
+  -- I1 (R5): umbrales completos y nunca mas permisivos que los criticos
+  inv Tipos`UmbralesValidos(umbrales);
+  -- I2 (R1): sin paciente no hay sensores, lecturas ni alarmas
+  inv paciente = nil => (sensores = {} and lecturas = [] and activas = {});
+  -- I3 (R9): a lo sumo una alarma activa por signo vital
+  inv card {a.signo | a in set activas} = card activas;
+  -- I4 (R2, R3): lecturas plausibles, ordenadas y nunca en el futuro
+  inv forall i in set inds lecturas &
+        lecturas(i).t <= reloj and
+        Tipos`Dentro(lecturas(i).valor, Tipos`LIMITES_FISIO(lecturas(i).signo)) and
+        (i > 1 => lecturas(i-1).t <= lecturas(i).t);
+  -- I5 (R8): todo silencio vence en el futuro y dura a lo sumo 120 s
+  inv forall a in set activas &
+        a.inicio <= reloj and
+        (a.estado = <SILENCIADA> =>
+           reloj < a.hasta and a.hasta <= reloj + Tipos`MAX_SILENCIO);
+  -- I6 (R10): una alarma tecnica solo existe con el sensor desconectado
+  inv forall a in set activas & a.tipo = <TECNICA> => a.signo not in set sensores;
+
+functions
+  -- Prioridad de la alarma que ya tiene el signo s (BAJA si no hay)
+  private PrioridadPrevia : set of Tipos`Alarma * Tipos`Signo -> Tipos`Prioridad
+  PrioridadPrevia(as, s) ==
+    if exists a in set as & a.signo = s
+    then let a in set as be st a.signo = s in a.prioridad
+    else <BAJA>;
+
+operations
+  public MonitorCabecera : () ==> MonitorCabecera
+  MonitorCabecera() == skip;
+
+  -- R1: ingreso de un paciente a una cama libre
+  public Admitir : Paciente ==> ()
+  Admitir(p) ==
+  ( umbrales := Tipos`UMBRALES_DEFECTO;
+    paciente := p )
+  pre paciente = nil
+  post paciente = p and umbrales = Tipos`UMBRALES_DEFECTO and activas = {};
+
+  -- R12: alta del paciente; prohibida con una alarma ALTA sin atender
+  public Alta : () ==> ()
+  Alta() ==
+  ( activas  := {};
+    lecturas := [];
+    sensores := {};
+    paciente := nil )
+  pre paciente <> nil and
+      not exists a in set activas & a.prioridad = <ALTA> and a.estado = <ACTIVA>
+  post paciente = nil and activas = {} and sensores = {} and lecturas = [];
+
+  -- R5: el medico personaliza el umbral de un signo
+  public ConfigurarUmbral : Tipos`Signo * Tipos`Rango ==> ()
+  ConfigurarUmbral(s, r) ==
+    umbrales := umbrales ++ {s |-> r}
+  pre paciente <> nil and Tipos`Contenido(r, Tipos`CRITICOS(s))
+  post umbrales = umbrales~ ++ {s |-> r};
+
+  -- R10: al conectar el sensor desaparece su alarma tecnica
+  public ConectarSensor : Tipos`Signo * nat ==> ()
+  ConectarSensor(s, t) ==
+  ( Avanzar(t);
+    Resolver(s);
+    sensores := sensores union {s} )
+  pre paciente <> nil and s not in set sensores and t >= reloj
+  post s in set sensores and not exists a in set activas & a.signo = s;
+
+  -- R10: al desconectarse un sensor se genera una alarma tecnica que
+  --      conserva la prioridad de la alarma fisiologica previa
+  public DesconectarSensor : Tipos`Signo * nat ==> ()
+  DesconectarSensor(s, t) ==
+  ( Avanzar(t);
+    def p = PrioridadPrevia(activas, s) in
+    ( activas  := {a | a in set activas & a.signo <> s};
+      sensores := sensores \ {s};
+      activas  := activas union
+                  {mk_Tipos`Alarma(s, <TECNICA>, p, 0, t, <ACTIVA>, 0)} ) )
+  pre paciente <> nil and s in set sensores and t >= reloj
+  post s not in set sensores and
+       exists a in set activas & a.signo = s and a.tipo = <TECNICA> and
+         Tipos`Nivel(a.prioridad) >= Tipos`Nivel(PrioridadPrevia(activas~, s));
+
+  -- R2, R3, R4: registro de una lectura y evaluacion contra el umbral
+  public RegistrarLectura : Tipos`Signo * int * nat ==> ()
+  RegistrarLectura(s, v, t) ==
+  ( Avanzar(t);
+    lecturas := lecturas ^ [mk_Tipos`Lectura(s, v, t)];
+    if Tipos`Dentro(v, umbrales(s))
+    then Resolver(s)
+    else Disparar(s, v, Tipos`Clasificar(s, v)) )
+  pre paciente <> nil and s in set sensores and t >= reloj and
+      Tipos`Dentro(v, Tipos`LIMITES_FISIO(s))
+  post reloj = t and
+       lecturas = lecturas~ ^ [mk_Tipos`Lectura(s, v, t)] and
+       (Tipos`Dentro(v, umbrales(s)) <=>
+          not exists a in set activas & a.signo = s) and
+       (not Tipos`Dentro(v, umbrales(s)) =>
+          exists a in set activas & a.signo = s and a.valor = v and
+            Tipos`Nivel(a.prioridad) >= Tipos`Nivel(Tipos`Clasificar(s, v)));
+
+  -- R6: la enfermera reconoce (atiende) una alarma
+  public Reconocer : Tipos`Signo ==> ()
+  Reconocer(s) ==
+    let a in set activas be st a.signo = s in
+      activas := (activas \ {a}) union
+                 {mu(a, estado |-> <RECONOCIDA>, hasta |-> 0)}
+  pre exists a in set activas & a.signo = s and a.estado <> <RECONOCIDA>
+  post exists a in set activas & a.signo = s and a.estado = <RECONOCIDA>;
+
+  -- R7, R8: silencio temporal de una alarma que no es ALTA
+  public Silenciar : Tipos`Signo * nat1 ==> ()
+  Silenciar(s, d) ==
+    let a in set activas be st a.signo = s in
+      activas := (activas \ {a}) union
+                 {mu(a, estado |-> <SILENCIADA>, hasta |-> reloj + d)}
+  pre d <= Tipos`MAX_SILENCIO and
+      exists a in set activas &
+        a.signo = s and a.prioridad <> <ALTA> and a.estado = <ACTIVA>
+  post exists a in set activas &
+         a.signo = s and a.estado = <SILENCIADA> and a.hasta = reloj + d;
+
+  -- R8: avance del reloj; los silencios vencidos se reactivan
+  public Tick : nat ==> ()
+  Tick(t) == Avanzar(t)
+  pre t >= reloj
+  post reloj = t;
+
+  private Avanzar : nat ==> ()
+  Avanzar(t) ==
+  ( activas := { if a.estado = <SILENCIADA> and a.hasta <= t
+                 then mu(a, estado |-> <ACTIVA>, hasta |-> 0)
+                 else a
+               | a in set activas };
+    reloj := t )
+  pre t >= reloj;
+
+  -- R4, R9: alta de una alarma nueva o actualizacion de la existente.
+  -- Si la prioridad sube (escalamiento) se anula el reconocimiento y el
+  -- silencio; si baja, se retiene la prioridad mayor (alarma enganchada).
+  private Disparar : Tipos`Signo * int * Tipos`Prioridad ==> ()
+  Disparar(s, v, p) ==
+    if exists a in set activas & a.signo = s
+    then let a in set activas be st a.signo = s in
+         let nueva = if Tipos`Nivel(p) > Tipos`Nivel(a.prioridad)
+                     then mu(a, prioridad |-> p, valor |-> v,
+                                estado |-> <ACTIVA>, hasta |-> 0)
+                     else mu(a, valor |-> v) in
+           activas := (activas \ {a}) union {nueva}
+    else activas := activas union
+                    {mk_Tipos`Alarma(s, <FISIOLOGICA>, p, v, reloj, <ACTIVA>, 0)};
+
+  -- R11: el valor volvio al rango; la alarma pasa al historial
+  private Resolver : Tipos`Signo ==> ()
+  Resolver(s) ==
+  ( for all a in set {x | x in set activas & x.signo = s} do
+      historial := historial ^ [a];
+    activas := {a | a in set activas & a.signo <> s} )
+  post not exists a in set activas & a.signo = s;
+
+  -- Consultas
+  public GetAlarmas : () ==> set of Tipos`Alarma
+  GetAlarmas() == return activas;
+
+  public GetHistorial : () ==> seq of Tipos`Alarma
+  GetHistorial() == return historial;
+
+  public GetLecturas : () ==> seq of Tipos`Lectura
+  GetLecturas() == return lecturas;
+
+  public GetUmbral : Tipos`Signo ==> Tipos`Rango
+  GetUmbral(s) == return umbrales(s);
+
+  public GetSensores : () ==> set of Tipos`Signo
+  GetSensores() == return sensores;
+
+  public GetReloj : () ==> nat
+  GetReloj() == return reloj;
+
+  public TienePaciente : () ==> bool
+  TienePaciente() == return paciente <> nil;
+
+  public GetPaciente : () ==> Paciente
+  GetPaciente() == return paciente
+  pre paciente <> nil;
+
+  -- R13: hay al menos una alarma ALTA sin reconocer
+  public HayAlarmaCritica : () ==> bool
+  HayAlarmaCritica() ==
+    return exists a in set activas & a.prioridad = <ALTA> and a.estado = <ACTIVA>;
+
+end MonitorCabecera

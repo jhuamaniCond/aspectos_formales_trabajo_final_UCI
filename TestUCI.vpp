@@ -1,0 +1,279 @@
+-- ============================================================
+-- Pruebas del Monitor de Signos Vitales de UCI
+--   P01..P15: escenarios validos; cada uno devuelve true si el
+--             modelo se comporta como dicen los requisitos.
+--   N01..N10: escenarios invalidos; cada uno DEBE detenerse con
+--             una violacion de precondicion o de invariante.
+-- ============================================================
+class TestUCI
+
+values
+  P1 : Tipos`IdPaciente = mk_token("P1");
+  P2 : Tipos`IdPaciente = mk_token("P2");
+  P3 : Tipos`IdPaciente = mk_token("P3");
+
+instance variables
+  uci : CentralUCI := new CentralUCI(4);
+
+functions
+  -- Alarma activa del signo s (se usa solo cuando existe)
+  AlarmaDe : set of Tipos`Alarma * Tipos`Signo -> Tipos`Alarma
+  AlarmaDe(as, s) == let a in set as be st a.signo = s in a
+  pre exists a in set as & a.signo = s;
+
+  Tiene : set of Tipos`Alarma * Tipos`Signo -> bool
+  Tiene(as, s) == exists a in set as & a.signo = s;
+
+operations
+  -- Escenario base: cama 1 con Ana Quispe (67 anos) y sus 5 sensores
+  Preparar : () ==> ()
+  Preparar() ==
+  ( uci := new CentralUCI(4);
+    uci.Ingresar(1, P1, "Ana Quispe", 67);
+    uci.ConectarTodos(1, 0) );
+
+  -- ---------------------------------------------- casos validos
+  -- P01 (R1) ingreso con umbrales por defecto y sin alarmas
+  public P01_Ingreso : () ==> bool
+  P01_Ingreso() ==
+  ( Preparar();
+    def oc = uci.Ocupacion();
+        as = uci.AlarmasDe(1);
+        m  = uci.Monitor(1);
+        u  = m.GetUmbral(<FC>);
+        ocupada = m.TienePaciente();
+        p  = m.GetPaciente();
+        id = p.GetId();
+        nombre = p.GetNombre();
+        edad = p.GetEdad() in
+      return oc = {1 |-> P1} and as = {} and u = mk_Tipos`Rango(50, 120) and
+             ocupada and id = P1 and nombre = "Ana Quispe" and edad = 67 );
+
+  -- P02 (R2) lectura normal: se registra y no hay alarma
+  public P02_LecturaNormal : () ==> bool
+  P02_LecturaNormal() ==
+  ( Preparar();
+    uci.Lectura(1, <FC>, 80, 5);
+    def as = uci.AlarmasDe(1);
+        ls = uci.Monitor(1).GetLecturas() in
+      return as = {} and ls = [mk_Tipos`Lectura(<FC>, 80, 5)] );
+
+  -- P03 (R4) FC 130: fuera del umbral (50-120) pero no critica -> MEDIA
+  public P03_AlarmaMedia : () ==> bool
+  P03_AlarmaMedia() ==
+  ( Preparar();
+    uci.Lectura(1, <FC>, 130, 5);
+    def as = uci.AlarmasDe(1) in
+      return card as = 1 and
+             AlarmaDe(as, <FC>).prioridad = <MEDIA> and
+             AlarmaDe(as, <FC>).estado = <ACTIVA> );
+
+  -- P04 (R4, R13) SpO2 82 %: por debajo del limite critico (85) -> ALTA
+  public P04_AlarmaAlta : () ==> bool
+  P04_AlarmaAlta() ==
+  ( Preparar();
+    uci.Lectura(1, <SpO2>, 82, 5);
+    def as = uci.AlarmasDe(1);
+        panel = uci.PanelCritico() in
+      return AlarmaDe(as, <SpO2>).prioridad = <ALTA> and panel = {1} );
+
+  -- P05 (R9) escalamiento: una alarma silenciada que empeora a ALTA
+  --          se reactiva y anula el silencio
+  public P05_Escalamiento : () ==> bool
+  P05_Escalamiento() ==
+  ( Preparar();
+    uci.Lectura(1, <FC>, 130, 5);
+    uci.Silenciar(1, <FC>, 60);
+    uci.Lectura(1, <FC>, 165, 10);
+    def a = AlarmaDe(uci.AlarmasDe(1), <FC>) in
+      return a.prioridad = <ALTA> and a.estado = <ACTIVA> and a.valor = 165 );
+
+  -- P06 (R9) alarma enganchada: si SpO2 mejora de 82 a 88 la alarma
+  --          sigue siendo ALTA hasta que el valor vuelva al umbral
+  public P06_AlarmaEnganchada : () ==> bool
+  P06_AlarmaEnganchada() ==
+  ( Preparar();
+    uci.Lectura(1, <SpO2>, 82, 5);
+    uci.Lectura(1, <SpO2>, 88, 10);
+    def a = AlarmaDe(uci.AlarmasDe(1), <SpO2>) in
+      return a.prioridad = <ALTA> and a.valor = 88 );
+
+  -- P07 (R11) resolucion: FC vuelve a 90 y la alarma pasa al historial
+  public P07_Resolucion : () ==> bool
+  P07_Resolucion() ==
+  ( Preparar();
+    uci.Lectura(1, <FC>, 130, 5);
+    uci.Lectura(1, <FC>, 90, 10);
+    def as = uci.AlarmasDe(1);
+        h  = uci.Monitor(1).GetHistorial() in
+      return as = {} and len h = 1 and h(1).valor = 130 );
+
+  -- P08 (R6, R13) reconocer una alarma ALTA la retira del panel critico
+  public P08_Reconocer : () ==> bool
+  P08_Reconocer() ==
+  ( Preparar();
+    uci.Lectura(1, <SpO2>, 82, 5);
+    uci.Reconocer(1, <SpO2>);
+    def a = AlarmaDe(uci.AlarmasDe(1), <SpO2>);
+        panel = uci.PanelCritico() in
+      return a.estado = <RECONOCIDA> and panel = {} );
+
+  -- P09 (R8) el silencio vence: silenciada 60 s en t=5, activa en t=70
+  public P09_SilencioVence : () ==> bool
+  P09_SilencioVence() ==
+  ( Preparar();
+    uci.Lectura(1, <FC>, 130, 5);
+    uci.Silenciar(1, <FC>, 60);
+    def antes = AlarmaDe(uci.AlarmasDe(1), <FC>) in
+    ( uci.Tick(70);
+      def despues = AlarmaDe(uci.AlarmasDe(1), <FC>);
+          t = uci.Monitor(1).GetReloj() in
+        return antes.estado = <SILENCIADA> and antes.hasta = 65 and
+               despues.estado = <ACTIVA> and t = 70 ) );
+
+  -- P10 (R10) desconectar el oximetro con SpO2 critica genera una
+  --           alarma tecnica que conserva la prioridad ALTA
+  public P10_Desconexion : () ==> bool
+  P10_Desconexion() ==
+  ( Preparar();
+    uci.Lectura(1, <SpO2>, 82, 5);
+    uci.Desconectar(1, <SpO2>, 8);
+    uci.Desconectar(1, <TEMP>, 9);
+    def as = uci.AlarmasDe(1) in
+      return AlarmaDe(as, <SpO2>).tipo = <TECNICA> and
+             AlarmaDe(as, <SpO2>).prioridad = <ALTA> and
+             AlarmaDe(as, <TEMP>).prioridad = <BAJA> );
+
+  -- P11 (R10) al reconectar el sensor desaparece la alarma tecnica
+  public P11_Reconexion : () ==> bool
+  P11_Reconexion() ==
+  ( Preparar();
+    uci.Desconectar(1, <TEMP>, 5);
+    uci.Conectar(1, <TEMP>, 20);
+    def as = uci.AlarmasDe(1);
+        ss = uci.Monitor(1).GetSensores() in
+      return as = {} and ss = Tipos`SIGNOS );
+
+  -- P12 (R5) umbral personalizado de FC 45-110 (paciente deportista)
+  public P12_UmbralPersonalizado : () ==> bool
+  P12_UmbralPersonalizado() ==
+  ( Preparar();
+    uci.ConfigurarUmbral(1, <FC>, mk_Tipos`Rango(45, 110));
+    uci.Lectura(1, <FC>, 48, 5);
+    def sinAlarma = uci.AlarmasDe(1) in
+    ( uci.Lectura(1, <FC>, 115, 10);
+      def conAlarma = uci.AlarmasDe(1) in
+        return sinAlarma = {} and
+               AlarmaDe(conAlarma, <FC>).prioridad = <MEDIA> ) );
+
+  -- P13 (R12) alta tras atender la alarma y reingreso de otro paciente
+  public P13_AltaYReingreso : () ==> bool
+  P13_AltaYReingreso() ==
+  ( Preparar();
+    uci.Lectura(1, <SpO2>, 82, 5);
+    uci.Reconocer(1, <SpO2>);
+    uci.DarAlta(1);
+    def libre = uci.Ocupacion() in
+    ( uci.Ingresar(1, P2, "Luis Mamani", 54);
+      def oc = uci.Ocupacion();
+          as = uci.AlarmasDe(1) in
+        return libre = {|->} and oc = {1 |-> P2} and as = {} ) );
+
+  -- P14 (R13) varias camas: el panel muestra solo la cama critica
+  public P14_VariasCamas : () ==> bool
+  P14_VariasCamas() ==
+  ( Preparar();
+    uci.Ingresar(2, P2, "Luis Mamani", 54);
+    uci.Ingresar(3, P3, "Rosa Ccama", 71);
+    uci.ConectarTodos(2, 1);
+    uci.ConectarTodos(3, 1);
+    uci.Lectura(1, <FC>, 125, 5);
+    uci.Lectura(2, <PAS>, 70, 6);
+    uci.Lectura(3, <FR>, 18, 7);
+    def panel = uci.PanelCritico();
+        r = uci.Resumen() in
+      return panel = {2} and dom r = {1, 2, 3} and r(3) = {} and
+             AlarmaDe(r(1), <FC>).prioridad = <MEDIA> );
+
+  -- P15 (R4) temperatura: 38.5 C es MEDIA y 40.5 C es ALTA
+  public P15_Temperatura : () ==> bool
+  P15_Temperatura() ==
+  ( Preparar();
+    uci.Lectura(1, <TEMP>, 385, 5);
+    def m = AlarmaDe(uci.AlarmasDe(1), <TEMP>).prioridad in
+    ( uci.Lectura(1, <TEMP>, 405, 10);
+      def a = AlarmaDe(uci.AlarmasDe(1), <TEMP>).prioridad in
+        return m = <MEDIA> and a = <ALTA> ) );
+
+  -- Ejecuta todos los casos validos y devuelve los que fallan
+  public Ejecutar : () ==> seq of seq of char
+  Ejecutar() ==
+  ( dcl fallos : seq of seq of char := [];
+    def r01 = P01_Ingreso() in if not r01 then fallos := fallos ^ ["P01"];
+    def r02 = P02_LecturaNormal() in if not r02 then fallos := fallos ^ ["P02"];
+    def r03 = P03_AlarmaMedia() in if not r03 then fallos := fallos ^ ["P03"];
+    def r04 = P04_AlarmaAlta() in if not r04 then fallos := fallos ^ ["P04"];
+    def r05 = P05_Escalamiento() in if not r05 then fallos := fallos ^ ["P05"];
+    def r06 = P06_AlarmaEnganchada() in if not r06 then fallos := fallos ^ ["P06"];
+    def r07 = P07_Resolucion() in if not r07 then fallos := fallos ^ ["P07"];
+    def r08 = P08_Reconocer() in if not r08 then fallos := fallos ^ ["P08"];
+    def r09 = P09_SilencioVence() in if not r09 then fallos := fallos ^ ["P09"];
+    def r10 = P10_Desconexion() in if not r10 then fallos := fallos ^ ["P10"];
+    def r11 = P11_Reconexion() in if not r11 then fallos := fallos ^ ["P11"];
+    def r12 = P12_UmbralPersonalizado() in if not r12 then fallos := fallos ^ ["P12"];
+    def r13 = P13_AltaYReingreso() in if not r13 then fallos := fallos ^ ["P13"];
+    def r14 = P14_VariasCamas() in if not r14 then fallos := fallos ^ ["P14"];
+    def r15 = P15_Temperatura() in if not r15 then fallos := fallos ^ ["P15"];
+    return fallos );
+
+  -- ---------------------------------------- casos invalidos
+  -- N01 (R3) FC 400 lat/min es fisicamente imposible (artefacto)
+  public N01_LecturaImposible : () ==> ()
+  N01_LecturaImposible() ==
+  ( Preparar(); uci.Lectura(1, <FC>, 400, 5) );
+
+  -- N02 (R7) no se puede silenciar una alarma ALTA
+  public N02_SilenciarAlta : () ==> ()
+  N02_SilenciarAlta() ==
+  ( Preparar(); uci.Lectura(1, <SpO2>, 82, 5); uci.Silenciar(1, <SpO2>, 60) );
+
+  -- N03 (R8) silencio de 300 s supera el maximo de 120 s
+  public N03_SilencioLargo : () ==> ()
+  N03_SilencioLargo() ==
+  ( Preparar(); uci.Lectura(1, <FC>, 130, 5); uci.Silenciar(1, <FC>, 300) );
+
+  -- N04 (R5) umbral de SpO2 80-100 es mas permisivo que el critico 85-100
+  public N04_UmbralPeligroso : () ==> ()
+  N04_UmbralPeligroso() ==
+  ( Preparar(); uci.ConfigurarUmbral(1, <SpO2>, mk_Tipos`Rango(80, 100)) );
+
+  -- N05 (R2) el tiempo no puede retroceder
+  public N05_TiempoAtras : () ==> ()
+  N05_TiempoAtras() ==
+  ( Preparar(); uci.Lectura(1, <FC>, 80, 10); uci.Lectura(1, <FC>, 82, 5) );
+
+  -- N06 (R1) el mismo paciente no puede ocupar dos camas
+  public N06_PacienteDuplicado : () ==> ()
+  N06_PacienteDuplicado() ==
+  ( Preparar(); uci.Ingresar(2, P1, "Ana Quispe", 67) );
+
+  -- N07 (R1) no se puede ingresar a una cama ocupada
+  public N07_CamaOcupada : () ==> ()
+  N07_CamaOcupada() ==
+  ( Preparar(); uci.Ingresar(1, P2, "Luis Mamani", 54) );
+
+  -- N08 (R12) alta con una alarma ALTA sin reconocer
+  public N08_AltaConAlarma : () ==> ()
+  N08_AltaConAlarma() ==
+  ( Preparar(); uci.Lectura(1, <SpO2>, 82, 5); uci.DarAlta(1) );
+
+  -- N09 (R10) lectura de un sensor desconectado
+  public N09_SensorDesconectado : () ==> ()
+  N09_SensorDesconectado() ==
+  ( Preparar(); uci.Desconectar(1, <PAS>, 5); uci.Lectura(1, <PAS>, 120, 6) );
+
+  -- N10 (R1) la UCI admite como maximo 12 camas
+  public N10_DemasiadasCamas : () ==> CentralUCI
+  N10_DemasiadasCamas() == return new CentralUCI(20);
+
+end TestUCI

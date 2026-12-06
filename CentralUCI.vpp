@@ -1,0 +1,129 @@
+-- ============================================================
+-- Central de enfermeria: agrupa los monitores de cabecera de la
+-- UCI y muestra el panel de alarmas criticas
+-- ============================================================
+class CentralUCI
+
+instance variables
+  private monitores : inmap Tipos`Cama to MonitorCabecera := {|->};
+  private ocupacion : inmap Tipos`Cama to Tipos`IdPaciente := {|->};
+  private reloj     : nat := 0;
+
+  -- C1: solo se ocupan camas que tienen monitor
+  inv dom ocupacion subset dom monitores;
+  -- C2 (inmap): un paciente ocupa a lo sumo una cama y cada cama
+  --             tiene su propio monitor
+
+operations
+  -- Crea una UCI con n camas, cada una con su monitor
+  public CentralUCI : nat1 ==> CentralUCI
+  CentralUCI(n) ==
+    for c = 1 to n do
+      monitores := monitores munion {c |-> new MonitorCabecera()}
+  pre n <= Tipos`MAX_CAMAS
+  post dom monitores = {1, ..., n} and ocupacion = {|->};
+
+  -- R1: ingreso de un paciente a una cama libre
+  public Ingresar : Tipos`Cama * Tipos`IdPaciente * seq1 of char * nat ==> ()
+  Ingresar(c, id, nombre, edad) ==
+  ( monitores(c).Admitir(new Paciente(id, nombre, edad));
+    ocupacion := ocupacion munion {c |-> id} )
+  pre c in set dom monitores and
+      c not in set dom ocupacion and
+      id not in set rng ocupacion and
+      edad <= 120
+  post ocupacion = ocupacion~ munion {c |-> id};
+
+  -- R12: alta del paciente de la cama c
+  public DarAlta : Tipos`Cama ==> ()
+  DarAlta(c) ==
+  ( monitores(c).Alta();
+    ocupacion := {c} <-: ocupacion )
+  pre c in set dom ocupacion
+  post c not in set dom ocupacion;
+
+  public ConfigurarUmbral : Tipos`Cama * Tipos`Signo * Tipos`Rango ==> ()
+  ConfigurarUmbral(c, s, r) ==
+    monitores(c).ConfigurarUmbral(s, r)
+  pre c in set dom ocupacion;
+
+  public Conectar : Tipos`Cama * Tipos`Signo * nat ==> ()
+  Conectar(c, s, t) ==
+  ( monitores(c).ConectarSensor(s, t);
+    reloj := t )
+  pre c in set dom ocupacion and t >= reloj;
+
+  -- Conecta los cinco sensores de una cama
+  public ConectarTodos : Tipos`Cama * nat ==> ()
+  ConectarTodos(c, t) ==
+  ( for all s in set Tipos`SIGNOS do
+      monitores(c).ConectarSensor(s, t);
+    reloj := t )
+  pre c in set dom ocupacion and t >= reloj;
+
+  public Desconectar : Tipos`Cama * Tipos`Signo * nat ==> ()
+  Desconectar(c, s, t) ==
+  ( monitores(c).DesconectarSensor(s, t);
+    reloj := t )
+  pre c in set dom ocupacion and t >= reloj;
+
+  -- R2, R3: el reloj de la central nunca retrocede
+  public Lectura : Tipos`Cama * Tipos`Signo * int * nat ==> ()
+  Lectura(c, s, v, t) ==
+  ( monitores(c).RegistrarLectura(s, v, t);
+    reloj := t )
+  pre c in set dom ocupacion and t >= reloj and
+      Tipos`Dentro(v, Tipos`LIMITES_FISIO(s))
+  post reloj = t;
+
+  public Reconocer : Tipos`Cama * Tipos`Signo ==> ()
+  Reconocer(c, s) == monitores(c).Reconocer(s)
+  pre c in set dom ocupacion;
+
+  public Silenciar : Tipos`Cama * Tipos`Signo * nat1 ==> ()
+  Silenciar(c, s, d) == monitores(c).Silenciar(s, d)
+  pre c in set dom ocupacion and d <= Tipos`MAX_SILENCIO;
+
+  -- R8: avanza el reloj de todos los monitores ocupados
+  public Tick : nat ==> ()
+  Tick(t) ==
+  ( for all c in set dom ocupacion do
+      monitores(c).Tick(t);
+    reloj := t )
+  pre t >= reloj
+  post reloj = t;
+
+  -- Consultas
+  public Ocupacion : () ==> inmap Tipos`Cama to Tipos`IdPaciente
+  Ocupacion() == return ocupacion;
+
+  public Monitor : Tipos`Cama ==> MonitorCabecera
+  Monitor(c) == return monitores(c)
+  pre c in set dom monitores;
+
+  public AlarmasDe : Tipos`Cama ==> set of Tipos`Alarma
+  AlarmasDe(c) ==
+    def as = monitores(c).GetAlarmas() in return as
+  pre c in set dom monitores;
+
+  -- R13: camas con al menos una alarma ALTA sin reconocer
+  public PanelCritico : () ==> set of Tipos`Cama
+  PanelCritico() ==
+  ( dcl r : set of Tipos`Cama := {};
+    for all c in set dom ocupacion do
+      def critica = monitores(c).HayAlarmaCritica() in
+        if critica then r := r union {c};
+    return r )
+  post RESULT subset dom ocupacion;
+
+  -- Resumen de alarmas activas por cama ocupada
+  public Resumen : () ==> map Tipos`Cama to set of Tipos`Alarma
+  Resumen() ==
+  ( dcl r : map Tipos`Cama to set of Tipos`Alarma := {|->};
+    for all c in set dom ocupacion do
+      def as = monitores(c).GetAlarmas() in
+        r := r munion {c |-> as};
+    return r )
+  post dom RESULT = dom ocupacion;
+
+end CentralUCI

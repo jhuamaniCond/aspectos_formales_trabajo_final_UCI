@@ -1,0 +1,101 @@
+-- ============================================================
+-- Tipos, constantes clinicas y funciones auxiliares del
+-- Monitor de Signos Vitales de una Unidad de Cuidados Intensivos
+-- Unidades: FC lat/min, SpO2 %, PAS mmHg, FR resp/min,
+--           TEMP decimas de grado Celsius (375 = 37.5 C)
+-- ============================================================
+class Tipos
+
+types
+  public IdPaciente = token;
+
+  -- La UCI tiene como maximo 12 camas
+  public Cama = nat1
+    inv c == c <= 12;
+
+  public Signo = <FC> | <SpO2> | <PAS> | <FR> | <TEMP>;
+
+  -- Prioridades segun IEC 60601-1-8
+  public Prioridad = <BAJA> | <MEDIA> | <ALTA>;
+
+  public TipoAlarma = <FISIOLOGICA> | <TECNICA>;
+
+  public EstadoAlarma = <ACTIVA> | <RECONOCIDA> | <SILENCIADA>;
+
+  public Rango :: min : int
+                  max : int
+    inv r == r.min < r.max;
+
+  public Lectura :: signo : Signo
+                    valor : int
+                    t     : nat;
+
+  -- R7: una alarma de prioridad ALTA nunca puede estar silenciada
+  public Alarma :: signo     : Signo
+                   tipo      : TipoAlarma
+                   prioridad : Prioridad
+                   valor     : int
+                   inicio    : nat
+                   estado    : EstadoAlarma
+                   hasta     : nat
+    inv a == (a.estado = <SILENCIADA> => a.prioridad <> <ALTA>) and
+             (a.estado <> <SILENCIADA> => a.hasta = 0);
+
+values
+  public MAX_CAMAS    : nat1 = 12;
+  public MAX_SILENCIO : nat1 = 120;   -- segundos
+  public SIGNOS : set of Signo = {<FC>, <SpO2>, <PAS>, <FR>, <TEMP>};
+
+  -- Valores fisicamente posibles: fuera de ellos la lectura es un artefacto
+  public LIMITES_FISIO : map Signo to Rango =
+    { <FC>   |-> mk_Rango(20, 300),
+      <SpO2> |-> mk_Rango(50, 100),
+      <PAS>  |-> mk_Rango(30, 300),
+      <FR>   |-> mk_Rango(0, 80),
+      <TEMP> |-> mk_Rango(300, 450) };
+
+  -- Limites criticos: un valor fuera de ellos genera alarma ALTA
+  public CRITICOS : map Signo to Rango =
+    { <FC>   |-> mk_Rango(40, 150),
+      <SpO2> |-> mk_Rango(85, 100),
+      <PAS>  |-> mk_Rango(80, 200),
+      <FR>   |-> mk_Rango(8, 35),
+      <TEMP> |-> mk_Rango(350, 400) };
+
+  -- Umbrales por defecto al admitir un paciente
+  public UMBRALES_DEFECTO : map Signo to Rango =
+    { <FC>   |-> mk_Rango(50, 120),
+      <SpO2> |-> mk_Rango(90, 100),
+      <PAS>  |-> mk_Rango(90, 160),
+      <FR>   |-> mk_Rango(10, 25),
+      <TEMP> |-> mk_Rango(360, 380) };
+
+functions
+  public static Dentro : int * Rango -> bool
+  Dentro(v, r) == r.min <= v and v <= r.max;
+
+  -- r1 esta contenido en r2
+  public static Contenido : Rango * Rango -> bool
+  Contenido(r1, r2) == r2.min <= r1.min and r1.max <= r2.max;
+
+  -- Prioridad de un valor que ya esta fuera del umbral del paciente
+  public static Clasificar : Signo * int -> Prioridad
+  Clasificar(s, v) ==
+    if Dentro(v, CRITICOS(s)) then <MEDIA> else <ALTA>;
+
+  public static Nivel : Prioridad -> nat1
+  Nivel(p) ==
+    cases p:
+      <BAJA>  -> 1,
+      <MEDIA> -> 2,
+      <ALTA>  -> 3
+    end;
+
+  -- R5: los umbrales cubren todos los signos y nunca son mas
+  --     permisivos que los limites criticos
+  public static UmbralesValidos : map Signo to Rango -> bool
+  UmbralesValidos(u) ==
+    dom u = SIGNOS and
+    forall s in set SIGNOS & Contenido(u(s), CRITICOS(s));
+
+end Tipos

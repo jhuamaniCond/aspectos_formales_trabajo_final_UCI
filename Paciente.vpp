@@ -1,0 +1,29 @@
+-- ============================================================
+-- Paciente internado en la UCI
+-- ============================================================
+class Paciente
+
+instance variables
+  private id     : Tipos`IdPaciente := mk_token("SIN-ID");
+  private nombre : seq1 of char := "SIN NOMBRE";
+  private edad   : nat := 0;
+  inv edad <= 120;
+
+operations
+  public Paciente : Tipos`IdPaciente * seq1 of char * nat ==> Paciente
+  Paciente(i, n, e) ==
+  ( id := i;
+    nombre := n;
+    edad := e )
+  pre e <= 120;
+
+  public GetId : () ==> Tipos`IdPaciente
+  GetId() == return id;
+
+  public GetNombre : () ==> seq1 of char
+  GetNombre() == return nombre;
+
+  public GetEdad : () ==> nat
+  GetEdad() == return edad;
+
+end Paciente
